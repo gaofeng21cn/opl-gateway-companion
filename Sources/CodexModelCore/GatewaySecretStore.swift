@@ -45,12 +45,25 @@ public enum GatewaySecretStoreError: LocalizedError, Equatable, Sendable {
 }
 
 public protocol GatewaySecretStore: Sendable {
+    func hasSecret(for slot: GatewaySecretSlot) -> Bool
     func readSecret(for slot: GatewaySecretSlot) throws -> String?
     func writeSecret(_ value: String, for slot: GatewaySecretSlot) throws
     func deleteSecret(for slot: GatewaySecretSlot) throws
 }
 
 public extension GatewaySecretStore {
+    func hasSecret(for slot: GatewaySecretSlot) -> Bool {
+        (try? readSecret(for: slot)) != nil
+    }
+
+    func hasSession() -> Bool {
+        hasSecret(for: .sessionRefreshToken)
+    }
+
+    func hasGroupKey(_ groupSlug: String) -> Bool {
+        hasSecret(for: .groupKey(groupSlug.lowercased()))
+    }
+
     func readSession() throws -> GatewaySession? {
         let refresh = try readSecret(for: .sessionRefreshToken)
         let access = try readSecret(for: .sessionAccessToken)
@@ -89,19 +102,46 @@ public extension GatewaySecretStore {
 /// Separates session tokens (`com.onepersonlab.opl-gateway.session`) from protocol-group keys (`com.onepersonlab.opl-gateway.group.<groupId>`).
 public struct KeychainSecretStore: GatewaySecretStore {
     public let servicePrefix: String
+    public let allowUserInteraction: Bool
 
-    public init(servicePrefix: String = "com.onepersonlab.opl-gateway") {
+    public init(
+        servicePrefix: String = "com.onepersonlab.opl-gateway",
+        allowUserInteraction: Bool = true
+    ) {
         self.servicePrefix = servicePrefix
+        self.allowUserInteraction = allowUserInteraction
+    }
+
+    /// Suppresses process-wide SecurityAgent Keychain UI prompts during headless operations.
+    @available(macOS, deprecated: 10.10)
+    public static func disableUserInteractionForCurrentProcess() {
+        _ = SecKeychainSetUserInteractionAllowed(false)
+    }
+
+    /// Checks whether a Keychain item exists using attribute-only lookup (never decrypts item data or triggers ACL prompts).
+    public func hasSecret(for slot: GatewaySecretSlot) -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: slot.serviceName(prefix: servicePrefix),
+            kSecAttrAccount as String: slot.accountName,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecReturnAttributes as String: true
+        ]
+        let status = SecItemCopyMatching(query as CFDictionary, nil)
+        return status == errSecSuccess
     }
 
     public func readSecret(for slot: GatewaySecretSlot) throws -> String? {
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: slot.serviceName(prefix: servicePrefix),
             kSecAttrAccount as String: slot.accountName,
             kSecMatchLimit as String: kSecMatchLimitOne,
             kSecReturnData as String: true
         ]
+        if !allowUserInteraction {
+            query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
+        }
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecItemNotFound {
@@ -177,6 +217,13 @@ public final class InMemorySecretStore: GatewaySecretStore, @unchecked Sendable 
 
     public init(initialSecrets: [GatewaySecretSlot: String] = [:]) {
         self.storage = initialSecrets
+    }
+
+    public func hasSecret(for slot: GatewaySecretSlot) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let value = storage[slot] else { return false }
+        return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public func readSecret(for slot: GatewaySecretSlot) throws -> String? {

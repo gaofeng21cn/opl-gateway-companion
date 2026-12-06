@@ -32,6 +32,7 @@ final class GatewayCompanionStore: ObservableObject {
     let transport: GatewayHTTPTransport
     private let environmentPathsOverride: AgentEnvironmentPaths?
     private let fleetBridgeBus: FleetBridgeBus?
+    private let includePlanDiffsByDefault: Bool
     private var bridgeActionTask: Task<Void, Never>?
 
     var hasPendingModelChanges: Bool {
@@ -54,7 +55,8 @@ final class GatewayCompanionStore: ObservableObject {
         transport: GatewayHTTPTransport = URLSessionGatewayTransport(),
         environmentPathsOverride: AgentEnvironmentPaths? = nil,
         fleetBridgeBus: FleetBridgeBus? = nil,
-        listenForBridgeActions: Bool = true
+        listenForBridgeActions: Bool = true,
+        includePlanDiffs: Bool = true
     ) {
         self.configurationURL = configurationURL
         self.secretStore = secretStore
@@ -63,6 +65,7 @@ final class GatewayCompanionStore: ObservableObject {
         )
         self.transport = transport
         self.environmentPathsOverride = environmentPathsOverride
+        self.includePlanDiffsByDefault = includePlanDiffs
         if let fleetBridgeBus {
             self.fleetBridgeBus = fleetBridgeBus
         } else if configurationURL.standardizedFileURL == AppConfiguration.defaultURL.standardizedFileURL {
@@ -72,8 +75,8 @@ final class GatewayCompanionStore: ObservableObject {
         }
         let initial = self.metadataStore.load()
         self.state = initial
-        self.isSignedIn = (try? secretStore.readSession()) != nil
-        reloadLocalSnapshots()
+        self.isSignedIn = secretStore.hasSession()
+        reloadLocalSnapshots(includePlanDiffs: includePlanDiffs)
         if listenForBridgeActions { startBridgeActionLoopIfNeeded() }
     }
 
@@ -147,7 +150,12 @@ final class GatewayCompanionStore: ObservableObject {
     }
 
     static func runHeadlessBridgeDrainOnce() async {
-        let store = GatewayCompanionStore(listenForBridgeActions: false)
+        KeychainSecretStore.disableUserInteractionForCurrentProcess()
+        let store = GatewayCompanionStore(
+            secretStore: KeychainSecretStore(allowUserInteraction: false),
+            listenForBridgeActions: false,
+            includePlanDiffs: false
+        )
         guard let bus = store.fleetBridgeBus else { return }
         let commands = bus.drainActions(for: .gateway)
         for cmd in commands {
@@ -175,22 +183,24 @@ final class GatewayCompanionStore: ObservableObject {
         )
     }
 
-    func reloadLocalSnapshots() {
+    func reloadLocalSnapshots(includePlanDiffs: Bool? = nil) {
         state = metadataStore.load()
-        isSignedIn = (try? secretStore.readSession()) != nil
+        isSignedIn = secretStore.hasSession()
         let orchestrator = makeOrchestrator()
         let statuses = orchestrator.detectAll()
         installationStatuses = Dictionary(uniqueKeysWithValues: statuses.map { ($0.targetID, $0) })
 
-        let plans = orchestrator.plan()
-        var nextPlans: [AgentTargetID: AgentPlanDiff] = [:]
-        for (idx, result) in plans.enumerated() {
-            let id = AgentTargetID.allCases[idx]
-            if case .success(let diff) = result {
-                nextPlans[id] = diff
+        if includePlanDiffs ?? includePlanDiffsByDefault {
+            let plans = orchestrator.plan()
+            var nextPlans: [AgentTargetID: AgentPlanDiff] = [:]
+            for (idx, result) in plans.enumerated() {
+                let id = AgentTargetID.allCases[idx]
+                if case .success(let diff) = result {
+                    nextPlans[id] = diff
+                }
             }
+            planDiffs = nextPlans
         }
-        planDiffs = nextPlans
         publishFleetGatewaySlot()
     }
 
