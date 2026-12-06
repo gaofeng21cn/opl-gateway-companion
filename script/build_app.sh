@@ -5,7 +5,11 @@ set -euo pipefail
 project_root="$(cd "$(dirname "$0")/.." && pwd)"
 configuration="debug"
 output_path="$project_root/dist/OPL Gateway Companion.app"
-signing_identity="-"
+signing_identity="${OPL_SIGNING_IDENTITY:--}"
+explicit_identity=0
+if [[ -n "${OPL_SIGNING_IDENTITY+x}" ]]; then
+    explicit_identity=1
+fi
 version="$(/usr/bin/plutil -extract version raw -o - "$project_root/product-version.json")"
 build_number=""
 explicit_build_number=0
@@ -36,6 +40,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         --identity)
             signing_identity="$2"
+            explicit_identity=1
             shift 2
             ;;
         --version)
@@ -62,6 +67,15 @@ cd "$project_root"
 if (( ! explicit_build_number )); then
     build_number="$(compute_monotonic_build_number "$version")"
 fi
+
+if (( ! explicit_identity )) && [[ "$signing_identity" == "-" ]]; then
+    dev_id_matches="$(/usr/bin/security find-identity -v -p codesigning 2>/dev/null | /usr/bin/sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' || true)"
+    dev_id_count="$(/usr/bin/printf '%s\n' "$dev_id_matches" | /usr/bin/grep -c 'Developer ID Application:' || true)"
+    if [[ "$dev_id_count" == "1" ]]; then
+        signing_identity="$(/usr/bin/printf '%s\n' "$dev_id_matches" | /usr/bin/head -n 1)"
+    fi
+fi
+echo "[opl-gateway-companion] Signing identity: $signing_identity"
 
 swift_extra_args=()
 if [[ -n "${OPL_SWIFT_BUILD_FLAGS:-}" ]]; then

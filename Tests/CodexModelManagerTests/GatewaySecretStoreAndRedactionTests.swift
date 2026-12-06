@@ -100,4 +100,49 @@ struct GatewaySecretStoreAndRedactionTests {
         let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
         #expect((perms & 0o777) == 0o600)
     }
+
+    @Test("Metadata-only existence probes check session and group keys without calling readSecret")
+    func metadataProbesAvoidDecryptingSecrets() throws {
+        final class ReadCountingSecretStore: GatewaySecretStore, @unchecked Sendable {
+            private let inner = InMemorySecretStore()
+            private let lock = NSLock()
+            private(set) var readCount = 0
+
+            func hasSecret(for slot: GatewaySecretSlot) -> Bool {
+                inner.hasSecret(for: slot)
+            }
+
+            func readSecret(for slot: GatewaySecretSlot) throws -> String? {
+                lock.lock()
+                readCount += 1
+                lock.unlock()
+                return try inner.readSecret(for: slot)
+            }
+
+            func writeSecret(_ value: String, for slot: GatewaySecretSlot) throws {
+                try inner.writeSecret(value, for: slot)
+            }
+
+            func deleteSecret(for slot: GatewaySecretSlot) throws {
+                try inner.deleteSecret(for: slot)
+            }
+        }
+
+        let spy = ReadCountingSecretStore()
+        #expect(!spy.hasSession())
+        #expect(!spy.hasGroupKey("codex"))
+        #expect(spy.readCount == 0)
+
+        let coordinator = OPLGatewayCoordinator(secretStore: spy)
+        #expect(!coordinator.isSignedIn())
+        #expect(spy.readCount == 0)
+
+        try spy.writeSession(GatewaySession(accessToken: "acc-demo", refreshToken: "ref-demo"))
+        try spy.writeGroupKey(SyntheticTestFixture.key("codex2"), for: "codex")
+
+        #expect(spy.hasSession())
+        #expect(spy.hasGroupKey("CODEX"))
+        #expect(coordinator.isSignedIn())
+        #expect(spy.readCount == 0)
+    }
 }

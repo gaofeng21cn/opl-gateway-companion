@@ -608,7 +608,7 @@ public final class OPLGatewayCoordinator: @unchecked Sendable {
     }
 
     public func isSignedIn() -> Bool {
-        (try? secretStore.readSession()) != nil
+        secretStore.hasSession()
     }
 
     public func makeClient(for state: GatewayMetadataState? = nil) -> OPLGatewayControlClient {
@@ -941,11 +941,11 @@ public final class OPLGatewayCoordinator: @unchecked Sendable {
     ) async -> (state: GatewayMetadataState, diffs: [GatewayModelWhitelistDiff]) {
         let initial = metadataStore.load()
         var candidateSlugs: [String] = []
-        for group in GatewayGroupCatalog.knownGroups where (try? secretStore.readGroupKey(group.slug)) != nil {
+        for group in GatewayGroupCatalog.knownGroups where secretStore.hasGroupKey(group.slug) {
             candidateSlugs.append(group.slug)
         }
         for group in initial.availableGroups where !candidateSlugs.contains(group.slug) {
-            if (try? secretStore.readGroupKey(group.slug)) != nil {
+            if secretStore.hasGroupKey(group.slug) {
                 candidateSlugs.append(group.slug)
             }
         }
